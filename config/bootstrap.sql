@@ -16,7 +16,8 @@ BEGIN
             ('scrapbook_owner', FALSE),
             ('scrapbook_migrator', TRUE),
             ('scrapbook_app', TRUE),
-            ('scrapbook_audit_reader', FALSE)
+            ('scrapbook_audit_reader', FALSE),
+            ('scrapbook_media_operator', FALSE)
         ) AS required(name, can_login)
     LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
@@ -33,14 +34,19 @@ BEGIN
             RAISE EXCEPTION 'Role incompatível com a matriz Scrap Book: %', role_name;
         END IF;
 
-        EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', database_name, role_name);
+        IF role_name <> 'scrapbook_media_operator' THEN
+            EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', database_name, role_name);
+        END IF;
     END LOOP;
 
     SELECT oid INTO STRICT owner_oid FROM pg_roles WHERE rolname = 'scrapbook_owner';
     IF EXISTS (
         SELECT 1 FROM pg_auth_members AS membership
         JOIN pg_roles AS member ON member.oid = membership.member
-        WHERE member.rolname IN ('scrapbook_owner', 'scrapbook_app', 'scrapbook_audit_reader', 'scrapbook_migrator')
+        WHERE member.rolname IN (
+            'scrapbook_owner', 'scrapbook_app', 'scrapbook_audit_reader',
+            'scrapbook_migrator', 'scrapbook_media_operator'
+        )
           AND NOT (
               member.rolname = 'scrapbook_migrator' AND membership.roleid = owner_oid
               AND NOT membership.admin_option AND NOT membership.inherit_option AND membership.set_option
