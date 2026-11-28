@@ -16,12 +16,15 @@ CREATE INDEX ix_processing_jobs_historical_eligible
 
 GRANT USAGE ON SCHEMA scrapbook TO scrapbook_media_operator;
 
+GRANT SELECT (id) ON TABLE scrapbook.events TO scrapbook_media_operator;
+GRANT SELECT (id, records_events_id, format, state, confirmed_at) ON TABLE scrapbook.records TO scrapbook_media_operator;
+GRANT SELECT (upload_sessions_records_id, upload_sessions_events_id, upload_sessions_idempotent_operations_id,
+    state, terminal_at, request_correlation_id) ON TABLE scrapbook.upload_sessions TO scrapbook_media_operator;
+GRANT SELECT (id, idempotent_operations_events_id, idempotent_operations_records_id, operation, state, completed_at)
+    ON TABLE scrapbook.idempotent_operations TO scrapbook_media_operator;
+
 GRANT SELECT ON TABLE
-    scrapbook.events,
-    scrapbook.records,
     scrapbook.files,
-    scrapbook.upload_sessions,
-    scrapbook.idempotent_operations,
     scrapbook.storage_objects,
     scrapbook.file_variants,
     scrapbook.processing_jobs,

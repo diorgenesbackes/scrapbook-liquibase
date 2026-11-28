@@ -837,6 +837,8 @@ databaseChangeLog:
         self.assertEqual("1", checked(self.psql("SELECT count(*) FROM scrapbook.audit_entries WHERE action = 'fixture'")))
         for sql in (
             "SELECT id FROM scrapbook.records FOR UPDATE",
+            "SELECT sender_name, caption, message FROM scrapbook.records",
+            "SELECT authorization_hash FROM scrapbook.idempotent_operations",
             "UPDATE scrapbook.records SET state = 'confirmed'",
             "UPDATE scrapbook.files SET validation_state = 'valid'",
             "UPDATE scrapbook.storage_objects SET version_id = 'other-version'",
