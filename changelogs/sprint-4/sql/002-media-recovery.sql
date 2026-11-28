@@ -4,6 +4,12 @@
 ALTER TABLE scrapbook.processing_jobs
     ADD COLUMN is_historical boolean NOT NULL DEFAULT FALSE;
 
+ALTER TABLE scrapbook.cleanup_jobs
+    ADD COLUMN artifact_version_id text,
+    ADD CONSTRAINT ck_cleanup_jobs_artifact_version CHECK (
+        artifact_version_id IS NULL OR (action = 'delete_object' AND btrim(artifact_version_id) NOT IN ('', 'null'))
+    );
+
 CREATE INDEX ix_processing_jobs_historical_eligible
     ON scrapbook.processing_jobs (kind, is_historical, next_attempt_at, id)
     WHERE confirmed_at IS NOT NULL AND state IN ('pending', 'reconciling', 'running');
@@ -47,7 +53,7 @@ GRANT UPDATE (state, deleted_at, updated_at, version)
     ON TABLE scrapbook.storage_objects TO scrapbook_media_operator;
 
 GRANT UPDATE (state, attempt_count, next_attempt_at, completed_at, last_error_code, lease_token, lease_until,
-    updated_at, version)
+    artifact_version_id, updated_at, version)
     ON TABLE scrapbook.cleanup_jobs TO scrapbook_media_operator;
 
 SELECT scrapbook.checkpoint_catalog('f10-story-001-media-preparation', 'f10-story-004-media-recovery');

@@ -1,4 +1,5 @@
 LOCK TABLE scrapbook.processing_jobs IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE scrapbook.cleanup_jobs IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE scrapbook.audit_entries IN SHARE MODE;
 
 DO $rollback$
@@ -12,6 +13,7 @@ BEGIN
     END IF;
 
     IF EXISTS (SELECT 1 FROM scrapbook.processing_jobs WHERE is_historical)
+        OR EXISTS (SELECT 1 FROM scrapbook.cleanup_jobs WHERE artifact_version_id IS NOT NULL)
         OR EXISTS (
             SELECT 1 FROM scrapbook.audit_entries
             WHERE area = 'records' AND action IN ('media.history', 'media.redrive', 'media.reopen', 'media.cleanup')
@@ -22,7 +24,7 @@ END;
 $rollback$;
 
 REVOKE UPDATE (state, attempt_count, next_attempt_at, completed_at, last_error_code, lease_token, lease_until,
-    updated_at, version)
+    artifact_version_id, updated_at, version)
     ON TABLE scrapbook.cleanup_jobs FROM scrapbook_media_operator;
 
 REVOKE UPDATE (state, deleted_at, updated_at, version)
@@ -64,6 +66,10 @@ FROM scrapbook_media_operator;
 REVOKE USAGE ON SCHEMA scrapbook FROM scrapbook_media_operator;
 
 DROP INDEX scrapbook.ix_processing_jobs_historical_eligible;
+
+ALTER TABLE scrapbook.cleanup_jobs
+    DROP CONSTRAINT ck_cleanup_jobs_artifact_version,
+    DROP COLUMN artifact_version_id;
 
 ALTER TABLE scrapbook.processing_jobs DROP COLUMN is_historical;
 
