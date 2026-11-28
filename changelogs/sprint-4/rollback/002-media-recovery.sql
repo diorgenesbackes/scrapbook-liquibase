@@ -1,0 +1,70 @@
+LOCK TABLE scrapbook.processing_jobs IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE scrapbook.audit_entries IN SHARE MODE;
+
+DO $rollback$
+DECLARE
+    checkpoint jsonb := obj_description('scrapbook.foundation_signature()'::regprocedure::oid, 'pg_proc')::jsonb;
+BEGIN
+    IF checkpoint->>'generation' IS DISTINCT FROM 'f10-story-004-media-recovery'
+        OR checkpoint->'signatures'->>'f10-story-004-media-recovery'
+            IS DISTINCT FROM scrapbook.foundation_signature() THEN
+        RAISE EXCEPTION 'Catálogo incompatível com a reversão da recuperação de mídias.';
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM scrapbook.processing_jobs WHERE is_historical)
+        OR EXISTS (
+            SELECT 1 FROM scrapbook.audit_entries
+            WHERE area = 'records' AND action IN ('media.history', 'media.redrive', 'media.reopen', 'media.cleanup')
+        ) THEN
+        RAISE EXCEPTION 'A reversão descartaria evidências ou configuração da recuperação de mídias.';
+    END IF;
+END;
+$rollback$;
+
+REVOKE UPDATE (state, attempt_count, next_attempt_at, completed_at, last_error_code, lease_token, lease_until,
+    updated_at, version)
+    ON TABLE scrapbook.cleanup_jobs FROM scrapbook_media_operator;
+
+REVOKE UPDATE (state, deleted_at, updated_at, version)
+    ON TABLE scrapbook.storage_objects FROM scrapbook_media_operator;
+
+REVOKE UPDATE (state, error_code, updated_at, version)
+    ON TABLE scrapbook.file_variants FROM scrapbook_media_operator;
+
+REVOKE UPDATE (state, attempt_count, next_attempt_at, completed_at, last_error_code, lease_token, lease_until,
+    confirmation_message_id, confirmation_correlation_id, confirmed_at, retry_cycle, updated_at, version)
+    ON TABLE scrapbook.processing_jobs FROM scrapbook_media_operator;
+
+REVOKE UPDATE (processing_state, updated_at, version)
+    ON TABLE scrapbook.files FROM scrapbook_media_operator;
+
+REVOKE INSERT ON TABLE
+    scrapbook.processing_jobs,
+    scrapbook.file_variants,
+    scrapbook.processed_messages,
+    scrapbook.cleanup_jobs,
+    scrapbook.audit_entries
+FROM scrapbook_media_operator;
+
+REVOKE SELECT ON TABLE
+    scrapbook.events,
+    scrapbook.records,
+    scrapbook.files,
+    scrapbook.upload_sessions,
+    scrapbook.idempotent_operations,
+    scrapbook.storage_objects,
+    scrapbook.file_variants,
+    scrapbook.processing_jobs,
+    scrapbook.processing_attempts,
+    scrapbook.cleanup_jobs,
+    scrapbook.outbox_messages,
+    scrapbook.processed_messages
+FROM scrapbook_media_operator;
+
+REVOKE USAGE ON SCHEMA scrapbook FROM scrapbook_media_operator;
+
+DROP INDEX scrapbook.ix_processing_jobs_historical_eligible;
+
+ALTER TABLE scrapbook.processing_jobs DROP COLUMN is_historical;
+
+SELECT scrapbook.checkpoint_catalog('f10-story-004-media-recovery', 'f10-story-001-media-preparation', TRUE);
