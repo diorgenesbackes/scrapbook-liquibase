@@ -16,3 +16,27 @@ databaseChangeLog:
             relativeToChangelogFile: true
             encoding: UTF-8
             splitStatements: false
+  - changeSet:
+      id: f10-story-004-media-recovery
+      author: scrapbook
+      dbms: postgresql
+      runInTransaction: true
+      preConditions:
+        - onFail: HALT
+        - onError: HALT
+        - onFailMessage: "Provisione scrapbook_media_operator com config/bootstrap.sql antes da migração."
+        - sqlCheck:
+            expectedResult: "1"
+            sql: SELECT count(*) FROM pg_roles WHERE rolname = 'scrapbook_media_operator'
+      changes:
+        - sqlFile:
+            path: sql/002-media-recovery.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+      rollback:
+        - sqlFile:
+            path: rollback/002-media-recovery.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: false
