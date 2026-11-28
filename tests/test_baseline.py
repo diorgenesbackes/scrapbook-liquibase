@@ -60,6 +60,19 @@ class BaselineTests(unittest.TestCase):
         media = master.index("  - include:\n      file: changelogs/sprint-4/changelog.yaml")
         (cls.video_multipart / "db.changelog-master.yaml").write_text(master[:media])
         (cls.video_multipart / "changelogs").symlink_to(ROOT / "changelogs", target_is_directory=True)
+        cls.media_preparation = cls.baseline / "media_preparation"
+        prior_changelogs = cls.media_preparation / "changelogs"
+        prior_media = prior_changelogs / "sprint-4"
+        prior_media.mkdir(parents=True)
+        (cls.media_preparation / "db.changelog-master.yaml").write_text(master)
+        for sprint in ("sprint-1", "sprint-2", "sprint-3"):
+            (prior_changelogs / sprint).symlink_to(ROOT / "changelogs" / sprint, target_is_directory=True)
+        media_source = ROOT / "changelogs/sprint-4"
+        for subdirectory in ("sql", "rollback"):
+            (prior_media / subdirectory).symlink_to(media_source / subdirectory, target_is_directory=True)
+        prior_changelog = (media_source / "changelog.yaml").read_text()
+        recovery = prior_changelog.index("  - changeSet:\n      id: f10-story-004-media-recovery")
+        (prior_media / "changelog.yaml").write_text(prior_changelog[:recovery])
         suffix = secrets.token_hex(8)
         cls.container = "scrapbook-f01-" + suffix
         cls.password = secrets.token_hex(24)
@@ -674,21 +687,21 @@ databaseChangeLog:
         checked(self.add_media_receipt("put"))
         self.add_processing_job_fixture()
         for _ in range(2):
-            checked(self.liquibase("update", cwd=ROOT))
-            checked(self.liquibase("update", cwd=ROOT))
+            checked(self.liquibase("update", cwd=self.media_preparation))
+            checked(self.liquibase("update", cwd=self.media_preparation))
             self.assert_history(5)
             self.assertEqual("0|1", checked(self.psql("""
                 SELECT num_nonnulls(confirmation_message_id, confirmation_correlation_id, confirmed_at), retry_cycle
                 FROM scrapbook.processing_jobs
             """, user=APP)))
-            checked(self.liquibase("rollback-count", "--count=1", cwd=ROOT))
+            checked(self.liquibase("rollback-count", "--count=1", cwd=self.media_preparation))
             self.assert_history(4)
             self.assertEqual(prior_signature, checked(self.psql("SELECT scrapbook.foundation_signature()")))
             self.assertEqual("1", checked(self.psql("SELECT count(*) FROM scrapbook.processing_jobs", user=APP)))
             self.assertEqual("1", checked(self.psql("SELECT count(*) FROM scrapbook.photo_upload_receipts", user=APP)))
 
     def test_media_preparation_protects_confirmation_and_provider_submit_evidence(self):
-        checked(self.liquibase("update", cwd=ROOT))
+        checked(self.liquibase("update", cwd=self.media_preparation))
         self.add_photo_fixture()
         self.add_processing_job_fixture()
         checked(self.psql("""
@@ -711,13 +724,15 @@ databaseChangeLog:
             checked(self.psql(insert_attempt.format(provider=provider, submitted=submitted), user=APP),
                     expected="ck_processing_attempts_provider_submit_started_at")
         checked(self.psql(insert_attempt.format(provider="mediaconvert", submitted="2032-03-01T16:00:01Z"), user=APP))
-        checked(self.liquibase("rollback-count", "--count=1", cwd=ROOT), expected="descartaria evidências")
+        checked(self.liquibase("rollback-count", "--count=1", cwd=self.media_preparation),
+                expected="descartaria evidências")
         checked(self.psql("UPDATE scrapbook.processing_attempts SET provider_submit_started_at = NULL", user=APP))
         checked(self.psql("""
             UPDATE scrapbook.processing_jobs SET confirmation_message_id = gen_random_uuid(),
                 confirmation_correlation_id = gen_random_uuid(), confirmed_at = '2032-03-01T16:00:00.123456Z'
         """, user=APP))
-        checked(self.liquibase("rollback-count", "--count=1", cwd=ROOT), expected="descartaria evidências")
+        checked(self.liquibase("rollback-count", "--count=1", cwd=self.media_preparation),
+                expected="descartaria evidências")
         self.assertEqual("t", checked(self.psql("""
             SELECT confirmed_at = '2032-03-01T16:00:00.123456Z' AND confirmation_message_id IS NOT NULL
             FROM scrapbook.processing_jobs
@@ -725,6 +740,130 @@ databaseChangeLog:
         checked(self.psql("ALTER TABLE scrapbook.processing_jobs DROP COLUMN confirmed_at", user=APP),
                 expected="must be owner of table processing_jobs")
         self.assert_history(5)
+
+    def test_media_recovery_upgrade_reapply_and_rollback_preserve_prior_jobs(self):
+        checked(self.liquibase("update", cwd=self.media_preparation))
+        prior_signature = checked(self.psql("SELECT scrapbook.foundation_signature()"))
+        self.add_photo_fixture()
+        self.add_processing_job_fixture()
+        for _ in range(2):
+            checked(self.liquibase("update", cwd=ROOT))
+            checked(self.liquibase("update", cwd=ROOT))
+            self.assert_history(6)
+            self.assertEqual("1|f", checked(self.psql("""
+                SELECT id, is_historical FROM scrapbook.processing_jobs
+            """, user=APP)))
+            self.assertEqual("t", checked(self.psql("""
+                SELECT indisvalid AND indpred IS NOT NULL
+                    AND pg_get_indexdef(indexrelid) LIKE '%(kind, is_historical, next_attempt_at, id)%'
+                FROM pg_index
+                WHERE indexrelid = 'scrapbook.ix_processing_jobs_historical_eligible'::regclass
+            """)))
+            checked(self.liquibase("rollback-count", "--count=1", cwd=ROOT))
+            self.assert_history(5)
+            self.assertEqual(prior_signature, checked(self.psql("SELECT scrapbook.foundation_signature()")))
+            self.assertEqual("1", checked(self.psql("SELECT id FROM scrapbook.processing_jobs", user=APP)))
+            self.assertEqual("f", checked(self.psql("""
+                SELECT has_schema_privilege('scrapbook_media_operator', 'scrapbook', 'USAGE')
+            """)))
+
+    def test_media_recovery_rollback_preserves_completed_historical_jobs(self):
+        checked(self.liquibase("update", cwd=ROOT))
+        self.add_photo_fixture()
+        self.add_processing_job_fixture()
+        checked(self.psql("""
+            UPDATE scrapbook.processing_jobs
+            SET is_historical = TRUE, state = 'completed', completed_at = CURRENT_TIMESTAMP
+        """, user=APP))
+        checked(self.liquibase("rollback-count", "--count=1", cwd=ROOT),
+                expected="descartaria evidências ou configuração")
+        self.assertEqual("t|completed", checked(self.psql("""
+            SELECT is_historical, state FROM scrapbook.processing_jobs
+        """, user=APP)))
+        self.assert_history(6)
+
+    def test_media_recovery_rollback_preserves_audited_operations(self):
+        checked(self.liquibase("update", cwd=ROOT))
+        checked(self.psql("""
+            INSERT INTO scrapbook.audit_entries(area, actor_type, action, subject_type, outcome,
+                correlation_id, expires_at)
+            VALUES ('records', 'system', 'media.reopen', 'file', 'success',
+                gen_random_uuid(), CURRENT_TIMESTAMP + INTERVAL '4320 hours')
+        """, user=APP))
+        checked(self.liquibase("rollback-count", "--count=1", cwd=ROOT),
+                expected="descartaria evidências ou configuração")
+        self.assertEqual("1", checked(self.psql("SELECT count(*) FROM scrapbook.audit_entries")))
+        self.assert_history(6)
+
+    def test_media_recovery_operator_has_explicit_and_limited_access(self):
+        operator = "scrapbook_media_operator"
+        runner = "fixture_media_runner"
+        bootstrap = (ROOT / "config/bootstrap.sql").read_text()
+        checked(self.liquibase("update", cwd=ROOT))
+        self.assertEqual("f|f|f", checked(self.psql(f"""
+            SELECT pg_has_role('{APP}', '{operator}', 'MEMBER'),
+                pg_has_role('{MIGRATOR}', '{operator}', 'MEMBER'),
+                pg_has_role('scrapbook_owner', '{operator}', 'MEMBER')
+        """)))
+        self.assertEqual("t", checked(self.psql(f"""
+            SELECT NOT (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole
+                OR rolreplication OR rolbypassrls)
+            FROM pg_roles WHERE rolname = '{operator}'
+        """)))
+        self.add_photo_fixture()
+        checked(self.psql(f"CREATE ROLE {runner} LOGIN NOINHERIT PASSWORD '{self.password}'"))
+        self.addCleanup(lambda: checked(self.psql(f"DROP ROLE {runner}")))
+        checked(self.psql("SELECT id FROM scrapbook.files", user=runner), expected="permission denied")
+        checked(self.psql(f"GRANT {operator} TO {runner} WITH INHERIT TRUE, SET FALSE"))
+        checked(self.psql(bootstrap, user=BOOTSTRAP_ADMIN))
+        self.assertEqual(f"{runner}|t|f", checked(self.psql(f"""
+            SELECT session_user, pg_has_role(session_user, '{operator}', 'MEMBER'),
+                pg_has_role(session_user, '{operator}', 'SET')
+        """, user=runner)))
+        self.assertEqual("1", checked(self.psql("SELECT id FROM scrapbook.files FOR UPDATE", user=runner)))
+        checked(self.psql("""
+            INSERT INTO scrapbook.processing_jobs (
+                processing_jobs_files_id, kind, profile_version, profile, state, next_attempt_at, is_historical
+            )
+            SELECT id, 'photo_prepare', 1, '{}', 'pending', CURRENT_TIMESTAMP, TRUE
+            FROM scrapbook.files;
+            UPDATE scrapbook.files SET processing_state = 'pending', version = version + 1;
+            INSERT INTO scrapbook.audit_entries(area, actor_type, action, subject_type, outcome,
+                correlation_id, expires_at)
+            VALUES ('records', 'system', 'fixture', 'file', 'success',
+                gen_random_uuid(), CURRENT_TIMESTAMP + INTERVAL '4320 hours');
+        """, user=runner))
+        self.assertEqual("t", checked(self.psql("SELECT is_historical FROM scrapbook.processing_jobs", user=runner)))
+        self.assertEqual("1", checked(self.psql("SELECT count(*) FROM scrapbook.audit_entries WHERE action = 'fixture'")))
+        for sql in (
+            "SELECT id FROM scrapbook.records FOR UPDATE",
+            "SELECT sender_name, caption, message FROM scrapbook.records",
+            "SELECT authorization_hash FROM scrapbook.idempotent_operations",
+            "UPDATE scrapbook.records SET state = 'confirmed'",
+            "UPDATE scrapbook.files SET validation_state = 'valid'",
+            "UPDATE scrapbook.storage_objects SET version_id = 'other-version'",
+            "UPDATE scrapbook.storage_objects SET object_key = 'other-object'",
+            "UPDATE scrapbook.outbox_messages SET published_at = CURRENT_TIMESTAMP",
+            "UPDATE scrapbook.processing_jobs SET is_historical = FALSE",
+            "UPDATE scrapbook.processed_messages SET version = 12",
+            "SELECT * FROM scrapbook.audit_entries",
+            "UPDATE scrapbook.audit_entries SET action = 'tampered'",
+            "DELETE FROM scrapbook.audit_entries",
+            "TRUNCATE TABLE scrapbook.audit_entries",
+            "SELECT * FROM scrapbook.databasechangelog",
+            "CREATE TABLE scrapbook.forbidden (id bigint)",
+            "SET ROLE scrapbook_owner",
+        ):
+            with self.subTest(sql=sql):
+                checked(self.psql(sql, user=runner), expected="permission denied")
+
+    def test_media_recovery_rejects_operator_membership_for_the_application(self):
+        checked(self.psql(f"GRANT scrapbook_media_operator TO {APP} WITH INHERIT TRUE"))
+        try:
+            checked(self.psql((ROOT / "config/bootstrap.sql").read_text()), expected="Associação de roles incompatível")
+            checked(self.liquibase("update", cwd=ROOT), expected="Associação de roles ou privilégios de runtime")
+        finally:
+            checked(self.psql(f"REVOKE scrapbook_media_operator FROM {APP}"))
 
     def add_media_receipt(self, event_kind):
         return self.psql(f"""

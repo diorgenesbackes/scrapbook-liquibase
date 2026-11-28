@@ -2,6 +2,7 @@ DO $preflight$
 DECLARE
     owner_oid oid := to_regrole('scrapbook_owner');
     schema_oid oid := to_regnamespace('scrapbook');
+    media_operator_oid oid := to_regrole('scrapbook_media_operator');
 BEGIN
     SET LOCAL search_path TO pg_catalog;
 
@@ -26,11 +27,21 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM pg_roles AS runtime
-        WHERE runtime.rolname IN ('scrapbook_app', 'scrapbook_audit_reader')
+        WHERE runtime.rolname IN ('scrapbook_app', 'scrapbook_audit_reader', 'scrapbook_media_operator')
           AND (
               runtime.rolsuper
               OR has_schema_privilege(runtime.oid, schema_oid, 'CREATE')
               OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = runtime.oid)
+          )
+    ) OR EXISTS (
+        SELECT 1 FROM pg_roles AS media_operator
+        WHERE media_operator.oid = media_operator_oid
+          AND (
+              media_operator.rolcanlogin OR media_operator.rolinherit
+              OR media_operator.rolcreatedb OR media_operator.rolcreaterole
+              OR media_operator.rolreplication OR media_operator.rolbypassrls
+              OR pg_has_role('scrapbook_migrator', media_operator.oid, 'MEMBER')
+              OR pg_has_role(owner_oid, media_operator.oid, 'MEMBER')
           )
     ) THEN
         RAISE EXCEPTION 'Associação de roles ou privilégios de runtime incompatíveis.';
@@ -57,7 +68,7 @@ BEGIN
               )
               OR EXISTS (
                   SELECT 1 FROM pg_roles AS runtime
-                  WHERE runtime.rolname IN ('scrapbook_app', 'scrapbook_audit_reader')
+                  WHERE runtime.rolname IN ('scrapbook_app', 'scrapbook_audit_reader', 'scrapbook_media_operator')
                     AND (
                         has_any_column_privilege(runtime.oid, control.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
                         OR has_table_privilege(runtime.oid, control.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
